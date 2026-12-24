@@ -9,7 +9,7 @@
  *   GET /healthz                                liveness, unauthenticated
  */
 
-import express from 'express';
+import express, { type RequestHandler } from 'express';
 import { join } from 'node:path';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from '@modelcontextprotocol/sdk/server/auth/router.js';
@@ -18,16 +18,16 @@ import { loadConfig } from './config.js';
 import { KtClient } from './kt/client.js';
 import { createMcpServer } from './mcp/server.js';
 import { MCP_SCOPE, SingleUserOAuthProvider } from './auth/provider.js';
+import { CloudflareAccessVerifier, createCloudflareAccessMiddleware } from './auth/cloudflare.js';
 
 const config = loadConfig();
-const mcpEndpoint = new URL('/mcp', config.publicUrl);
+const mcpEndpoint = config.publicUrl ? new URL('/mcp', config.publicUrl) : null;
 
 const kt = new KtClient({
   email: config.ktEmail,
   password: config.ktPassword,
   domain: config.ktDomain,
 });
-const provider = new SingleUserOAuthProvider(config.mcpAuthPassword, join(config.stateDir, 'oauth-state.json'));
 
 const app = express();
 app.disable('x-powered-by');
@@ -37,46 +37,89 @@ app.disable('x-powered-by');
 // /authorize. nginx overwrites that header with Cloudflare's verified client
 // IP, so this resolves to the real caller.
 app.set('trust proxy', 1);
-const ordinaryJson = express.json({ limit: '1mb' });
-// Image base64 needs a larger MCP body; authenticate before allocating it.
-app.use((req, res, next) => /^\/mcp\/?$/i.test(req.path) ? next() : ordinaryJson(req, res, next));
-app.use(express.urlencoded({ extended: false }));
+
+if (config.allowedHosts.length > 0) {
+  const allowedHosts = new Set(config.allowedHosts);
+  app.use((req, res, next) => {
+    if (req.path === '/healthz' || req.path === '/health') {
+      next();
+      return;
+    }
+    const host = (req.headers.host ?? '').trim().toLowerCase();
+    if (!host || !allowedHosts.has(host)) {
+      res.status(403).json({ error: 'Forbidden host.' });
+      return;
+    }
+    next();
+  });
+}
+
+if (config.authMode === 'oauth') {
+  const ordinaryJson = express.json({ limit: '1mb' });
+  // Image base64 needs a larger MCP body; authenticate before allocating it.
+  app.use((req, res, next) => /^\/mcp\/?$/i.test(req.path) ? next() : ordinaryJson(req, res, next));
+  app.use(express.urlencoded({ extended: false }));
+}
 
 /**
  * The MCP spec requires Origin validation to defend against DNS rebinding.
- * Browsers set Origin; Claude's server-side fetches do not, so only reject an
- * Origin that is present and foreign.
+ * Browsers set Origin; server-side fetches do not, so only reject an Origin
+ * that is present and foreign.
  */
-app.use((req, res, next) => {
-  const origin = req.get('origin');
-  if (origin !== undefined && origin !== config.publicUrl.origin) {
-    res.status(403).json({ jsonrpc: '2.0', error: { code: -32600, message: 'Forbidden origin' } });
-    return;
-  }
-  next();
+if (config.publicUrl) {
+  const expectedOrigin = config.publicUrl.origin;
+  app.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (origin !== undefined && origin !== expectedOrigin) {
+      res.status(403).json({ jsonrpc: '2.0', error: { code: -32600, message: 'Forbidden origin' } });
+      return;
+    }
+    next();
+  });
+}
+
+app.get(['/healthz', '/health'], (_req, res) => {
+  res.json({
+    status: 'ok',
+    ...(config.authMode === 'cloudflare-access' ? { authMode: config.authMode } : {}),
+    ...(mcpEndpoint ? { endpoint: mcpEndpoint.href } : {}),
+  });
 });
 
-app.get('/healthz', (_req, res) => {
-  res.json({ status: 'ok', endpoint: mcpEndpoint.href });
-});
-
-// OAuth authorization-server + protected-resource metadata and endpoints.
-// Must be mounted at the application root.
-app.use(
-  mcpAuthRouter({
-    provider,
-    issuerUrl: config.publicUrl,
-    resourceServerUrl: mcpEndpoint,
-    resourceName: 'CalTrack food logging',
-    scopesSupported: [MCP_SCOPE],
-  }),
-);
-
-const requireAuth = requireBearerAuth({
-  verifier: provider,
-  requiredScopes: [MCP_SCOPE],
-  resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpEndpoint),
-});
+let requireAuth: RequestHandler;
+if (config.authMode === 'cloudflare-access') {
+  const cf = config.cloudflareAccess!;
+  const verifier = new CloudflareAccessVerifier({
+    issuer: cf.issuer,
+    audience: cf.audience,
+    jwksUrl: cf.jwksUrl,
+    allowedEmails: cf.allowedEmails,
+  });
+  requireAuth = createCloudflareAccessMiddleware(verifier);
+} else {
+  const publicUrl = config.publicUrl!;
+  const endpoint = mcpEndpoint!;
+  const provider = new SingleUserOAuthProvider(
+    config.mcpAuthPassword!,
+    join(config.stateDir, 'oauth-state.json'),
+  );
+  // OAuth authorization-server + protected-resource metadata and endpoints.
+  // Must be mounted at the application root.
+  app.use(
+    mcpAuthRouter({
+      provider,
+      issuerUrl: publicUrl,
+      resourceServerUrl: endpoint,
+      resourceName: 'CalTrack food logging',
+      scopesSupported: [MCP_SCOPE],
+    }),
+  );
+  requireAuth = requireBearerAuth({
+    verifier: provider,
+    requiredScopes: [MCP_SCOPE],
+    resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(endpoint),
+  });
+}
 
 /**
  * One MCP server and transport per request.
@@ -112,6 +155,8 @@ app.all('/mcp', (_req, res) => {
 });
 
 app.listen(config.port, () => {
-  console.log(`kt-mcp listening on :${config.port}`);
-  console.log(`MCP endpoint (public): ${mcpEndpoint.href}`);
+  console.log(`kt-mcp listening on :${config.port} (authMode=${config.authMode})`);
+  if (mcpEndpoint) {
+    console.log(`MCP endpoint (public): ${mcpEndpoint.href}`);
+  }
 });

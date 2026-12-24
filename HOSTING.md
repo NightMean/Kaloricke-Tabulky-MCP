@@ -196,6 +196,24 @@ The client still holds diary-capable tokens. With local stdio, the credentials
 remain in the local subprocess, so host permissions determine access. Neither
 transport returns credentials as part of its intended tool results.
 
+### Cloudflare Access mode (`AUTH_MODE=cloudflare-access`)
+
+If you already terminate authentication with **Cloudflare Access (Managed OAuth)**,
+do not stack it in front of the built-in OAuth server (both serve
+`/.well-known/oauth-*` metadata). Instead set:
+
+- `AUTH_MODE=cloudflare-access`
+- `CF_ACCESS_TEAM_DOMAIN=<team>.cloudflareaccess.com`
+- `CF_ACCESS_AUD=<application-audience-tag>`
+- `CF_ACCESS_ALLOWED_EMAILS=<owner@example.com>` *(optional allowlist)*
+- `ALLOWED_HOSTS=<hostname>` *(optional Host header check)*
+
+In this mode `MCP_AUTH_PASSWORD` and `PUBLIC_URL` are not required (if `PUBLIC_URL`
+is set, Origin validation still applies). The server validates
+`Cf-Access-Jwt-Assertion` or `CF_Authorization` using cached RS256 JWKS with
+single-flight refresh on unknown `kid`, while keeping `/health` and `/healthz`
+unauthenticated for container healthchecks.
+
 ## Updates, hostname changes, and availability
 
 Rerun `pull` and `up -d --no-build` with the same Compose project and file to

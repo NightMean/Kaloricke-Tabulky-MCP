@@ -43,3 +43,34 @@ test('HTTP configuration still requires HTTPS and its OAuth passphrase', t => {
   process.env['MCP_AUTH_PASSWORD'] = 'short';
   assert.throws(() => loadConfig(), /at least 12 characters/);
 });
+
+test('cloudflare-access auth mode validates team domain and audience without OAuth secrets', t => {
+  const originalEnv = process.env;
+  t.after(() => { process.env = originalEnv; });
+  process.env = {
+    KT_EMAIL: 'test@example.invalid',
+    KT_PASSWORD: 'test',
+    AUTH_MODE: 'cloudflare-access',
+  };
+  assert.throws(() => loadConfig(), /CF_ACCESS_TEAM_DOMAIN/);
+
+  process.env['CF_ACCESS_TEAM_DOMAIN'] = 'http://team.cloudflareaccess.com';
+  assert.throws(() => loadConfig(), /must use HTTPS/);
+
+  process.env['CF_ACCESS_TEAM_DOMAIN'] = 'https://team.cloudflareaccess.com/';
+  assert.throws(() => loadConfig(), /CF_ACCESS_AUD/);
+
+  process.env['CF_ACCESS_AUD'] = 'aud-123';
+  process.env['CF_ACCESS_ALLOWED_EMAILS'] = 'Owner@Example.com, second@example.com ';
+  process.env['ALLOWED_HOSTS'] = 'kt-mcp.example.com, localhost:8092';
+  const config = loadConfig();
+  assert.equal(config.authMode, 'cloudflare-access');
+  assert.equal(config.cloudflareAccess?.issuer, 'https://team.cloudflareaccess.com');
+  assert.equal(config.cloudflareAccess?.jwksUrl, 'https://team.cloudflareaccess.com/cdn-cgi/access/certs');
+  assert.deepEqual(config.cloudflareAccess?.allowedEmails, ['owner@example.com', 'second@example.com']);
+  assert.deepEqual(config.allowedHosts, ['kt-mcp.example.com', 'localhost:8092']);
+  assert.equal(config.mcpAuthPassword, undefined);
+
+  process.env['AUTH_MODE'] = 'invalid';
+  assert.throws(() => loadConfig(), /Invalid AUTH_MODE/);
+});
