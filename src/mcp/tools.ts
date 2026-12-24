@@ -16,7 +16,7 @@ import { registerPreferenceTools } from './preference-tools.js';
 import { registerTemplateTools } from './template-tools.js';
 import { registerMeasurementTools } from './measurement-tools.js';
 import { registerExportTools } from './export-tools.js';
-import { guard, json } from './shared.js';
+import { guard, json, readOnly } from './shared.js';
 import {
   GRAM_UNIT,
   baseUnitOf,
@@ -71,6 +71,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
         query: z.string().min(1).describe('Food name (Czech or Slovak works best) or a 13-digit EAN barcode.'),
         limit: z.number().int().min(1).max(25).optional().describe('Maximum results to return. Defaults to 10.'),
       },
+      annotations: readOnly,
     },
     guard('search_food', async ({ query, limit }) => {
       const hits = await kt.search(query, limit ?? 10);
@@ -91,6 +92,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
       inputSchema: {
         food_id: z.string().min(1).describe('The food id returned by search_food.'),
       },
+      annotations: readOnly,
     },
     guard('get_food_portions', async ({ food_id }) => {
       const detail = await kt.getFoodDetail(food_id);
@@ -118,6 +120,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
         amount: z.number().positive().describe(amountDescription),
         unit_id: z.string().optional().describe(unitDescription),
       },
+      annotations: readOnly,
     },
     guard('get_food_nutrition', async ({ food_id, amount, unit_id }) => {
       const unit = unit_id ?? baseUnitOf((await kt.getFoodDetail(food_id)).units);
@@ -146,7 +149,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
           .default(false)
           .describe('If true, previews calculated values without writing to the diary.'),
       },
-      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     guard('log_food', async ({ food_id, amount, unit_id, meal, date, dry_run }) => {
       const formattedDate = date ?? todayCzech();
@@ -205,7 +208,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
           .min(1)
           .describe('The ingredients, each with a quantity.'),
       },
-      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     guard('create_meal', async ({ title, ingredients }) => {
       const id = await kt.createMeal({
@@ -231,6 +234,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
       description:
         "List the user's own saved recipes with their ids and total energy. Call this before log_meal to find the right recipe id, or when the user asks what recipes they have saved.",
       inputSchema: { page: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(100), query: z.string().max(200).default('') },
+      annotations: readOnly,
     },
     guard('list_my_meals', async ({ page, limit, query }) => {
       const meals = await kt.listMeals({ page, limit, query });
@@ -263,7 +267,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
           .default(false)
           .describe('If true, previews recipe details without writing to the diary.'),
       },
-      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     guard('log_meal', async ({ meal_id, meal, portions, date, dry_run }) => {
       const formattedDate = date ?? todayCzech();
@@ -313,7 +317,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
       inputSchema: {
         meal_id: z.string().min(1).describe('Recipe id from list_my_meals.'),
       },
-      annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     guard('delete_meal', async ({ meal_id }) => {
       const before = (await kt.listMeals()).find(m => m.id === meal_id);
@@ -333,6 +337,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
       inputSchema: {
         date: dateSchema,
       },
+      annotations: readOnly,
     },
     guard('get_day_summary', async ({ date }) => {
       const formattedDate = date ?? todayCzech();
@@ -365,7 +370,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
           .default(false)
           .describe('If true, previews the weight entry without writing to Kalorické Tabulky.'),
       },
-      annotations: { destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     guard('record_weight', async ({ weight_kg, date, dry_run }) => {
       const formattedDate = date ?? todayCzech();
@@ -397,6 +402,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
       inputSchema: {
         date: dateSchema,
       },
+      annotations: readOnly,
     },
     guard('get_weight_history', async ({ date }) => {
       const formattedDate = date ?? todayCzech();
